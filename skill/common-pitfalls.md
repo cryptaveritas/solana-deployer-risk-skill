@@ -89,3 +89,35 @@ export class AppModule {}
 **Fix:** Attach an explicit reliability flag to every signal that can fail to compute, and have downstream logic check the flag before using the value — never infer reliability from the magnitude of the value itself.
 
 **Generalizable lesson:** Any time a computation has a failure mode that returns a fallback/sentinel value rather than throwing, that sentinel needs an explicit accompanying flag. "The number looks unusual" is not a reliable way to detect "the number is a fallback," especially once a few signals start composing into a single score.
+
+## Pitfall 6: Correlated Signals Double-Counted as Independent
+
+**Symptom:** A regulated stablecoin issuer's token scored as HIGH risk purely from holding mint and freeze authority — even after fixing Pitfall 4's threshold issue, the underlying score itself remained inflated.
+
+**Root cause:** Mint authority active and freeze authority active were each scored as independent risk signals (+20 each). But these two facts are not independent — both stem from the same underlying condition: the issuer retained administrative control over the token. Treating correlated signals as if they were statistically independent double-counts a single underlying fact, inflating the score beyond what the actual risk picture warrants.
+
+```javascript
+// Before: treats two correlated facts as independent evidence
+if (mintAuthorityActive) score += 20;
+if (freezeAuthorityActive) score += 20;
+// A regulated issuer retaining both authorities for the same compliance
+// reason gets +40 -- as if two separate risk factors were found.
+```
+
+**Fix:** Two complementary approaches, in order of effort:
+
+1. **Known-issuer allowlist.** Verify the actual mint/freeze authority *address* (not just whether it's set) against a list of known legitimate issuers, sourced from direct on-chain queries — never from third-party articles (see Pitfall 2: verify against an independent, primary source). A regulated issuer's authority address is public and stable; checking it costs one RPC call and one Set lookup.
+
+```javascript
+const KNOWN_ISSUER_AUTHORITIES = new Set([
+  'BJE5MMbqXjVwjAF7oxwPYXnTXDyspzZyt4vwenNw5ruG', // USDC mint authority
+  // verified via getAccountInfo RPC call, not a blog post
+]);
+if (mintAuthorityActive && !KNOWN_ISSUER_AUTHORITIES.has(mintAuthorityAddress)) {
+  score += 20;
+}
+```
+
+2. **Correlation-aware weighting** (deeper fix, for the general case beyond any allowlist). When two signals are known to be correlated rather than independent, the second signal should contribute less than the first, not an equal additional penalty — reflecting that it's mostly confirming the same underlying fact rather than adding new information.
+
+**Generalizable lesson:** Before adding two signals together as if independent, ask whether they could share a common cause. "Mint authority active" and "freeze authority active" share a cause (issuer retained control). "Fresh wallet" and "no prior transaction history" share a cause (new wallet). Stacking correlated signals as independent additions is a subtle but common scoring bug — it passes every unit test (each signal individually computes correctly) while still producing an inflated, double-counted final score.
